@@ -35,9 +35,11 @@ test('health calls no worker and a valid request returns five questions', async 
   const { base, post } = await fixture(t, {
     generateQuiz: async (input) => { calls.push(input); return quiz; },
   });
-  const health = await fetch(`${base}/healthz`);
-  assert.equal(health.status, 200);
-  assert.deepEqual(await health.json(), { status: 'ok' });
+  for (const path of ['/health', '/healthz']) {
+    const health = await fetch(`${base}${path}`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: 'ok' });
+  }
   assert.deepEqual(calls, []);
   const response = await post();
   assert.equal(response.status, 200);

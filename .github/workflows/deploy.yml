@@ -69,7 +69,8 @@ jobs:
           url=$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" \
             --region "$REGION" --format='value(status.url)')
           test -n "$url"
-          curl --fail --silent --show-error --retry 6 --retry-all-errors --max-time 15 "$url/healthz" \
+          # Cloud Run reserves /healthz on its public URLs.
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --max-time 15 "$url/health" \
             | jq -e '. == {"status":"ok"}'
           echo "api_url=$url" >> "$GITHUB_OUTPUT"
 
@@ -98,7 +99,7 @@ jobs:
             git checkout --detach "$ROLLBACK_REF"
             url="$ROLLBACK_URL"
             [[ "$url" =~ ^https://[a-z0-9.-]+\.run\.app$ ]]
-            curl --fail --silent --show-error --max-time 15 "$url/healthz" \
+            curl --fail --silent --show-error --max-time 15 "$url/health" \
               | jq -e '. == {"status":"ok"}'
           fi
           test -n "$url"

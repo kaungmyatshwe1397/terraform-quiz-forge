@@ -54,7 +54,7 @@ export function createApp({ generateQuiz, timeoutMs = 60_000, now = () => perfor
   const admissions = [];
   let activeWorkers = 0;
 
-  app.get('/healthz', (_req, res) => res.json({ status: 'ok' }));
+  app.get(['/health', '/healthz'], (_req, res) => res.json({ status: 'ok' }));
   app.post('/api/quizzes', express.json({ limit: '4kb', inflate: false }), async (req, res) => {
     if (!validSettings(req.body)) {
       return res.status(400).json({ error: 'Choose a valid topic, difficulty, and question count.' });
