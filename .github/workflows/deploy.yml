@@ -1,0 +1,129 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      frontend_ref:
+        description: 'Frontend rollback only. Full SHA of a previously deployed commit on main.'
+        type: string
+      frontend_api_url:
+        description: 'Frontend rollback only. Public URL of the existing Cloud Run API.'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  deploy-api:
+    if: github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true' && !inputs.frontend_ref
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      api_url: ${{ steps.deploy.outputs.api_url }}
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: asia-southeast1
+      SERVICE: terraform-quiz-forge
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build image
+        run: |
+          test -n "$PROJECT_ID"
+          image="$REGION-docker.pkg.dev/$PROJECT_ID/$SERVICE/$SERVICE:$GITHUB_SHA"
+          docker build --platform linux/amd64 --tag "$image" .
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Push image
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker push "$IMAGE"
+      - name: Deploy and verify public API
+        id: deploy
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT_ID" --region "$REGION" --image "$IMAGE" \
+            --service-account "quiz-runtime@$PROJECT_ID.iam.gserviceaccount.com" \
+            --set-env-vars "GOOGLE_GENAI_USE_ENTERPRISE=true,GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=global" \
+            --port 8080 --timeout 90s --min 0 --max 1 --cpu-throttling \
+            --ingress all --no-invoker-iam-check --quiet
+          gcloud run services update-traffic "$SERVICE" --project "$PROJECT_ID" \
+            --region "$REGION" --to-latest --quiet
+          url=$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" \
+            --region "$REGION" --format='value(status.url)')
+          test -n "$url"
+          curl --fail --silent --show-error --retry 6 --retry-all-errors --max-time 15 "$url/healthz" \
+            | jq -e '. == {"status":"ok"}'
+          echo "api_url=$url" >> "$GITHUB_OUTPUT"
+
+  build-pages:
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true' &&
+      needs.checks.result == 'success' &&
+      (needs.deploy-api.result == 'success' || (needs.deploy-api.result == 'skipped' && inputs.frontend_ref)) }}
+    needs: [checks, deploy-api]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select frontend source and API URL
+        env:
+          ROLLBACK_REF: ${{ inputs.frontend_ref }}
+          ROLLBACK_URL: ${{ inputs.frontend_api_url }}
+          DEPLOYED_URL: ${{ needs.deploy-api.outputs.api_url }}
+        run: |
+          url="$DEPLOYED_URL"
+          if [[ -n "$ROLLBACK_REF" ]]; then
+            [[ "$ROLLBACK_REF" =~ ^[0-9a-f]{40}$ ]]
+            git merge-base --is-ancestor "$ROLLBACK_REF" "$GITHUB_SHA"
+            git checkout --detach "$ROLLBACK_REF"
+            url="$ROLLBACK_URL"
+            [[ "$url" =~ ^https://[a-z0-9.-]+\.run\.app$ ]]
+            curl --fail --silent --show-error --max-time 15 "$url/healthz" \
+              | jq -e '. == {"status":"ok"}'
+          fi
+          test -n "$url"
+          echo "VITE_API_URL=$url" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: web/dist
+
+  publish-pages:
+    if: ${{ !cancelled() && needs.build-pages.result == 'success' }}
+    needs: build-pages
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages

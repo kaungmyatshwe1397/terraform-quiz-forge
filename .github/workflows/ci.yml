@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            api/package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: npm --prefix api ci
+      - run: npm --prefix api test
+      - run: python -m py_compile agent/agent.py agent/quiz_cli.py
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npm --prefix web run lint
+      - run: npm --prefix web run build
