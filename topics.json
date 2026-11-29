@@ -1,0 +1,12 @@
+{
+  "CLI workflow": [
+    "terraform init initializes the working directory and installs required providers and modules.",
+    "terraform plan previews proposed infrastructure changes without applying them.",
+    "terraform apply carries out the changes in an approved plan."
+  ],
+  "Variables and outputs": [
+    "A variable block declares an input value.",
+    "Use var.NAME to reference an input variable.",
+    "An output block exposes a value from a module."
+  ]
+}
